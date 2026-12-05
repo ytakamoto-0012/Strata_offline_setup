@@ -1,222 +1,173 @@
 # Strata をオフラインPCにセットアップする（手動収集版）
 
-インターネットにつながるPC（以下「オンラインPC」）で必要なファイルを手で集め、外付けディスクなどで
+インターネットにつながるPC（以下「オンラインPC」）で必要なファイルを集め、外付けディスクなどで
 インターネットにつながらないPC（以下「オフラインPC」）へ運んでセットアップする手順です。
 
-- 対象バージョン: **Strata v0.1.40.2**（2026-10-07 公開の最新 release）。ソース・エンジン・wheel・モデルの
-  固定リビジョンはすべてこのタグの `setup.py` に合わせてあります。別のバージョンを使うときは
-  [9. 別のバージョンにするとき](#9-別のバージョンにするとき) を見てください。
-- 対象 OS / GPU: **Windows 10/11 + NVIDIA**。Linux 用のエンジンは release に無く、その場でのビルド（CUDA Toolkit
-  とコンパイラが必要）になるため、この手順の対象外です。
-- 検証状況: v0.1.40.2 の `setup.py` を読んで組み立て、2026-10-07 に各 URL・ファイルサイズ・SHA-256・wheel の
-  依存関係を確認しました。オフラインPCでの通しの実行はまだしていません。
+- 対象: **Strata 0.2.27**、Windows 10/11 + NVIDIA
+  - Terminal（`strata` コマンド）0.1.74.4
+  - Qwen3.8-Flash-Next 用エンジン 0.1.73、Qwen4-35B-A3B 用エンジン 0.1.74（どちらも CUDA 13 版）
+- 入れられるモデル: **Qwen3.8-Flash-Next**（[3.5](#35-qwen38-flash-next-のモデル)〜）と **Qwen4-35B-A3B**（[3.7](#37-qwen4-35b-a3b-のモデル)〜）。
+  使うモデルの分だけ集めてください。両方入れても構いません。
+- 確認した範囲（2026-12-05、RTX 5060 Ti 16 GB・ドライバ 610.88）:
+  - 各ファイルのバイト数と SHA-256 を、release・署名付きフィード・Strata のコードの値と照合しました。
+  - Flash-Next 用エンジンは、`components install-file` で入ることを確かめました。Qwen4 用エンジンは、ファイルの照合だけで、
+    `install-file` は試していません。
+  - 7.1・8.1 の `--plan` が、ファイルが揃っていると「Nothing to download」になることを確かめました。
+    Flash-Next は IQ2_XS、Qwen4 は UD-IQ3_XXS で確かめました。
+  - **オフラインPCでの通しの実行（モデルの読み込み・応答）はしていません**。
 
 ---
 
-## 0. 全体の流れ
+## 1. 全体の流れ
 
 ```
-オンラインPC                                   オフラインPC
--------------------------------------------    --------------------------------------------------
-1. ファイルを集める（ソース、Python、wheel、     4. ドライバをインストール、Python フォルダを配置
-   llama.cpp、エンジン、モデル、MTP）             5. ソースを展開し .venv と pip.ini を作る
-2. SHA-256 を確かめる                          6. llama.cpp・モデル・MTP を所定の場所に置き .done を作る
-3. 外付けディスクにまとめる          ──運ぶ──>   7. setup をオフラインで実行
-                                               8. 自動チューニング（--calibrate）→ 起動
+オンラインPC                                     オフラインPC
+---------------------------------------------    -------------------------------------------------
+3. ファイルを集める                                5. ドライバを入れ、Terminal を展開し、エンジンを入れる
+4. SHA-256 を確かめる                              6. モデルなどを所定の場所に置く
+   外付けディスクにまとめる          ──運ぶ──>     7. Qwen3.8-Flash-Next を起動する
+                                                  8. Qwen4-35B-A3B を起動する
+                                                  9. 2回目からの起動・停止
 ```
 
-setup.py がネットから取るものと、オフラインでの渡し方の対応です。
-
-| setup.py が取るもの | 通常の取得元 | オフラインでの渡し方 |
+| 取るもの | 通常の取得元 | オフラインでの渡し方 |
 |---|---|---|
-| Python 3.12 | winget / python.org | インストール済みフォルダをコピーして配置（PATH 不要） |
-| Python パッケージ（requirements.txt）と CUDA ライブラリ | PyPI | wheel フォルダ + `.venv\pip.ini` |
-| llama.cpp ソース zip | GitHub | `third_party\` に zip と `.done` を置く |
-| エンジン zip | GitHub release | `--prebuilt <フォルダ>` |
-| モデル GGUF | Hugging Face | `Strata-data\models\<サイズ>\` に置く |
-| 画像エンコーダ（mmproj） | Hugging Face | `Strata-data\models\` に置き `.done` を作る |
-| MTP ドラフト層（約 6.5 GB） | Qwen の元チェックポイント | `Strata-data\mtp\` ごとコピー |
+| Terminal（Python 同梱） | GitHub release | zip を展開する |
+| エンジン | 署名付きフィード（GitHub release） | `strata components install-file <ファイル>` |
+| モデル・画像エンコーダ | Hugging Face | データフォルダの決まった場所に置く |
+| MTP ドラフト層 | Qwen の元チェックポイント | オンラインPCで作り、フォルダごと置く |
 
-起動後のサーバーは、画像を URL で渡されたとき以外はネットに出ません。
+起動後のサーバーは、画像を URL で渡されたとき以外はネットに出ません（Strata の [SAFETY.md](../Strata/docs/SAFETY.md)）。
 
 ---
 
-## 1. PC ごとのモデルと設定
+## 2. PC ごとのモデルと設定
 
 | | タイプA | タイプB | タイプC |
 |---|---|---|---|
 | RAM | 64 GB | 256 GB | 256 GB |
 | GPU | RTX PRO 4000 Blackwell 24 GB | RTX 2000 Ada 16 GB | RTX A2000 12 GB（※） |
 | GPU 世代（compute capability） | sm_120 | sm_89 | sm_86 |
-| エンジン | `strata-windows-x64.zip` | 同左 | 同左 |
-| モデル（`--model`） | **IQ2_XS** | **IQ3_S** | **IQ3_S** |
-| コンテキスト（`--context`） | **204800**（200K） | 同左 | 同左 |
-| 画像 | **使う**（`--vision yes`、GPU で処理） | 同左 | 同左 |
+| **Qwen3.8-Flash-Next** | IQ2_XS、200K、画像 GPU、MTP | IQ3_S、200K、画像 GPU、MTP | 同左 |
+| **Qwen4-35B-A3B** | UD-IQ4_XS、256K、画像 CPU、MTP | UD-IQ3_XXS、256K、画像 CPU、MTP | 同左 |
 
-※ RTX 2000 Ada は 16 GB の製品しか無いので、12 GB の機種は Ampere 世代の **RTX A2000 12GB** と想定しています。
-どちらの世代でも v0.1.40.2 のエンジン（対応: sm_75 / 86 / 89 / 120）で動きます。実機では次のコマンドで確認してください。
+※ 12 GB の機種は Ampere 世代の **RTX A2000 12GB** と想定しています。どちらのエンジンも sm_75 / 86 / 89 / 120 に
+対応しているので、3タイプとも同じファイルで動きます。実機の GPU は次のコマンドで確かめてください。
 
 ```bat
 nvidia-smi --query-gpu=name,memory.total,compute_cap,driver_version --format=csv
 ```
 
-選んだ理由:
+### Qwen3.8-Flash-Next の設定の理由
 
-- **モデル**: [docs/MODELS.md](MODELS.md) の「Pick by RAM」の推奨に合わせています。
-  - 64 GB は IQ2_XS を推奨（IQ3_XXS / IQ3_S も入りますが、IQ3_S は他のソフトをほとんど開かない前提）。
-    `--yes` だけにすると、setup は RAM 60 GB 以上で IQ3_XXS を選ぶので、`--model` は必ず指定してください。
-  - 96 GB 以上は IQ3_S（公開ベンチマークで元のモデルと同等の品質）。
-  - Unsloth の UD-IQ4_XS（94 GB）も 256 GB なら選べますが、この手順では扱いません。
-- **コンテキスト**: 必要条件が「160000 以上」なので、それを満たす setup の選択肢の **204800（200K）** にします。
-  - モデルの学習時の長さ 262144 より短いので、RoPE スケーリングは入りません。262144 を超えると、実験的な拡張が入ります。
-  - setup の推奨値（VRAM が 14 GB 未満なら 32K、20 GB 未満なら 64K、それ以上なら 128K）より長いので、
-    `--context` で必ず指定します。指定した値はそのまま使われます。
-  - `--context 163840` のように、選択肢に無い値も受け付けます。
-- **長いコンテキストと VRAM**: 64K 以上では、setup が KV ストリーミングを有効にします。
-  - KV キャッシュの本体を RAM に置き、VRAM には注意機構が読む部分（各層 32K 位置分）だけを置く方式です。
-    そのため、コンテキストを長くしても VRAM の使用はほとんど増えません。
-  - RAM は、8-bit KV の 200K で約 2.8 GB 増えます。
-  - setup が有効にする条件は「RAM ≧ モデルの必要 RAM + KV の RAM + 1 GB」です。どのタイプも満たします。
-    - タイプA（IQ2_XS）: 48 + 2.8 + 1 = 51.8 GB ≦ 64 GB
-    - タイプB・C（IQ3_S）: 62 + 2.8 + 1 = 65.8 GB ≦ 256 GB
-  - IQ3_S の RAM の見積もり（エキスパート 50.3 GB + KV 2.8 GB + 余裕 24 GB = 約 77 GB）も 256 GB に収まるので、
-    setup は警告を出しません。
-- **画像**: 画像エンコーダ（mmproj、0.9 GB）を集めて `--vision yes` にします。
-  - エンコーダは GPU で動きます。エンジン zip の画像エンコーダは sm_86 / 89 / 120 に対応しています。
-  - 画像エンコーダ用に VRAM を約 1.4 GB 空けておくため、GPU に載るエキスパートが減り、文章の出力は数 % 遅くなります
-    （setup の説明）。
+- **モデル**: [MODELS.md](../Strata/docs/MODELS.md) の推奨に合わせています。64 GB の RAM では全サイズが入りますが、
+  IQ3_S は他のソフトをほとんど開かない前提になるので、タイプA は IQ2_XS にしています。96 GB 以上は IQ3_S です。
+- **コンテキスト**: 必要条件が「160000 以上」なので **204800（200K）** にします。学習時の長さ 262144 より短いので、
+  RoPE スケーリングは入りません。
+  - RAM に余裕があれば KV ストリーミングが自動で有効になります。KV キャッシュの本体を RAM に置く方式で、
+    コンテキストを長くしても VRAM はほとんど増えません。
+  - 8-bit KV の 200K で、RAM の使用量は約 2.8 GB 増えます。必要な RAM の目安はタイプA が 48 + 2.8 + 1 = 51.8 GB ≦ 64 GB、
+    タイプB・C が 62 + 2.8 + 1 = 65.8 GB ≦ 256 GB です。
+- **画像**: `--vision gpu` で画像を GPU で読みます。Strata の既定は「VRAM 24 GB 未満は CPU で読む」なので、タイプB・C は
+  この指定が必要です。GPU で読むと VRAM を約 1〜1.4 GB 使い、文章の出力が数 % 遅くなります。文章の速さを優先するなら
+  `--vision on` にしてください（B・C では CPU で読みます）。
+- **ドラフト**: `--drafting mtp` を付けます。付けないと、GPU によっては DFlash2 という別のドラフトを選び、
+  そのファイルをネットから取りに行きます。
 
-参考になる実測値（[docs/DETAILS.md](DETAILS.md)）:
+参考になる実測値（[DETAILS.md](../Strata/docs/DETAILS.md)）: RTX 5070（12 GB）+ Ryzen 5 7600 + 64 GB RAM、IQ2_XS、
+262K のプロンプト（エンジン 0.1.22）で、出力 52.8 tokens/s、プロンプトの読み込み 1,181 tokens/s。上の3タイプでは測っていません。
 
-- RTX 5070（12 GB）+ Ryzen 5 7600 + 64 GB RAM、IQ2_XS、262K のプロンプト（エンジン 0.1.22）で、
-  - 出力 52.8 tokens/s
-  - プロンプトの読み込み 1,181 tokens/s（画像をオンにした状態で測った値）
-- IQ3_S の 128K を超える長さは、プロジェクトでは測っていません（64 GB の PC で 256K を動かした利用者の報告はあります。#406）。
-- 上の3タイプの PC では、どれも測っていません。
+### Qwen4-35B-A3B の設定の理由
+
+- **モデル**: Unsloth の GGUF（UD 系）を使います。
+  - Strata 独自の .strata 版（Compact / Balanced / Ultra）は、NVIDIA では画像を読めません（`--plan` に
+    「cannot read pictures yet」と出ます）。そのため、この手順では使いません。
+  - UD-IQ4_XS は「24 GB の GPU に全部載る」サイズで、タイプA に使います。
+  - UD-IQ3_XXS は「12〜16 GB の GPU 向けの一番小さい」サイズで、タイプB・C に使います。12 GB の GPU には全部は載らないので、
+    残りは RAM から読みます（遅くなりますが動きます）。
+- **コンテキスト**: **256K（262144）** にします。メニューにある長さで、必要条件の 160000 以上を満たします。
+  KV は int8 で、256K のとき約 2.6 GiB です。
+- **画像**: 画像エンコーダ（`mmproj-BF16.gguf`）は CPU で読みます。GPU では読みません。
+- **MTP**: Qwen の元チェックポイントから作るドラフト層（`mtp-rt`、約 0.9 GB）を運びます。
+- **考える強さ**: 既定は `high` です。`--effort off|low|high|xhigh` で変えられ、リクエストごとにも変えられます。
+- **チューニング**: Qwen4 では行われません（`--tune` は付けても使われません）。
+
+参考になる実測値（Strata の [docs/bench-results](../Strata/docs/bench-results/)）: RTX 4090 での UD-IQ3_XXS などの報告があります。
+上の3タイプでは測っていません。
 
 ---
 
-## 2. オンラインPCで集める
+## 3. オンラインPCで集める
 
-### 2.0 用意するもの
+### 3.0 用意するもの
 
-- Windows 10/11 の PC（GPU は不要）
-- **Python 3.12**（オフラインPCと同じマイナーバージョン。wheel が `cp312` 用になるため）。以下では `C:\Python312`
-  にあるものとして、フルパスで呼びます（2.2 を参照）
+- Windows 10/11 の PC（GPU も Python も要りません）
 - curl（Windows 10/11 に標準で入っています）
-- 外付けディスク: IQ2_XS と IQ3_S の両方と画像エンコーダを集めると約 **136 GB**
+- 外付けディスク（全部集めた場合の目安）:
+  - Qwen3.8-Flash-Next（IQ2_XS と IQ3_S の両方、画像エンコーダ、MTP）: 約 **135 GB**
+  - Qwen4-35B-A3B（UD-IQ4_XS と UD-IQ3_XXS の両方、画像エンコーダ、MTP）: 約 **52 GB**
 
 以下では、外付けディスクを `E:`、作業フォルダを `E:\StrataOffline` とします。
 
-### 2.1 フォルダ構成（最終形）
+### 3.1 フォルダ構成（最終形）
 
 ```
 E:\StrataOffline\
-  01_python\   Python312\（インストール済みの Python フォルダ一式）
-  02_driver\   NVIDIA ドライバ（GPU ごと。580 以上）
-  03_source\   Strata-0.1.40.2.zip
-  04_llama\    llama.cpp-3cf0325.zip
-  05_engine\   strata-windows-x64.zip
-  06_wheels\   *.whl（18 個）
-  07_models\
-     mmproj-Qwen3.8-Flash-Next-BF16.gguf   （画像エンコーダ。全タイプ共通）
+  01_driver\    NVIDIA ドライバ（GPU ごと。580.65 以上）
+  02_terminal\  strata-control-0.1.74.4-windows-x86_64.zip
+  03_engine\    strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz      （Qwen3.8-Flash-Next 用）
+                strata-q4-lite-0.1.74-windows-x86_64-cuda-cuda13.tar.gz     （Qwen4-35B-A3B 用）
+  04_models\                                    （Qwen3.8-Flash-Next）
+     mmproj-Qwen3.8-Flash-Next-BF16.gguf
      IQ2_XS\   Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf
                Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf
      IQ3_S\    Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf
                Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf
-  08_mtp\
-     mtp\      （MTP ドラフト層一式。rt\experts.bin を含む）
+  05_mtp\
+     mtp\      （Qwen3.8-Flash-Next の MTP ドラフト層一式。rt\experts.bin を含む）
+  06_qwen4\                                     （Qwen4-35B-A3B）
+     Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf    （タイプA 用）
+     Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf   （タイプB・C 用）
+     Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf   （全タイプ共通）
+     mmproj-BF16.gguf                               （全タイプ共通）
+     mtp-rt\   （Qwen4 の MTP ドラフト層。dense.bin、experts.bin など）
 ```
 
-### 2.2 Python（3.12、コピー配置用のフォルダ）
+### 3.2 NVIDIA ドライバ
 
-オフラインPCにはインストーラーを使わず、**インストール済みの Python フォルダをコピーして配置**します（PATH も
-py ランチャーも使いません）。オンラインPCで、インストーラーを使って決まったフォルダに入れ、そのフォルダを運びます。
-バージョンは START-HERE.bat が自動で入れるものと同じ 3.12.10 です。
+<https://www.nvidia.com/drivers> から GPU ごとにドライバを落とし、`01_driver\` に入れます。
+**580.65 以上**が必要です（エンジンが CUDA 13 でビルドされているため）。これ未満だと、エンジンを入れるときに断られます。
+
+### 3.3 Terminal（Python 同梱、63 MB）
 
 ```bat
-curl -L -o %TEMP%\python-3.12.10-amd64.exe https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe
-%TEMP%\python-3.12.10-amd64.exe /quiet InstallAllUsers=0 TargetDir=C:\Python312 PrependPath=0 Include_launcher=0 Include_test=0 Shortcuts=0 AssociateFiles=0
-C:\Python312\python.exe --version
-robocopy C:\Python312 E:\StrataOffline\01_python\Python312 /E
+mkdir E:\StrataOffline\02_terminal
+curl -L -o E:\StrataOffline\02_terminal\strata-control-0.1.74.4-windows-x86_64.zip https://github.com/Niko1221/Strata/releases/download/v0.2.27/strata-control-0.1.74.4-windows-x86_64.zip
 ```
 
-- オンラインPCに 3.12.10 がすでに入っていると、インストーラーは新しいフォルダに入れずに「変更」の画面になります。
-  その場合は、入っているフォルダ（ユーザー単位のインストールなら `%LOCALAPPDATA%\Programs\Python\Python312`）を
-  そのままコピーして構いません。その場合は `C:\Python312` にもコピーしておくと、以下のコマンドをそのまま使えます
-  （コピーした Python は PATH なしで動きます。5 を参照）。
-- フォルダには `python.exe`、`python312.dll`、`vcruntime140.dll`、`Lib\`、`DLLs\` が揃っていて、それだけで動きます。
-  .venv は独立しているので、`Lib\site-packages` に別のパッケージが入っていても影響しません。
-- 以下の手順では、オンラインPCの Python も `C:\Python312\python.exe` とフルパスで呼びます。
+`install.ps1` が取ってくるものと同じファイルです（release の `install-manifest.txt` の `windows-x86_64` の行）。
+中には `bin\strata.cmd`、Python 3.12.15、Strata の各ツールが入っています。エンジンとモデルは入っていません。
 
-### 2.3 NVIDIA ドライバ
+### 3.4 エンジン
 
-<https://www.nvidia.com/drivers> から GPU ごとにドライバを落とし、`02_driver\` に入れます。
-ドライバは **580 以上** が必要です（エンジンが CUDA 13.0 でビルドされているため。setup はこれ未満だと止まります）。
-RTX PRO / RTX Ada / RTX A シリーズは、それぞれの製品を選んで落としてください。
-
-### 2.4 Strata のソース（v0.1.40.2）
+使うモデルの分だけ落とします。
 
 ```bat
-mkdir E:\StrataOffline\03_source
-curl -L -o E:\StrataOffline\03_source\Strata-0.1.40.2.zip https://github.com/Niko1221/Strata/archive/refs/tags/v0.1.40.2.zip
+mkdir E:\StrataOffline\03_engine
+cd /d E:\StrataOffline\03_engine
+:: Qwen3.8-Flash-Next 用（513 MB）
+curl -L -O https://github.com/Niko1221/Strata/releases/download/v0.2.25/strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz
+:: Qwen4-35B-A3B 用（590 MB）
+curl -L -O https://github.com/Niko1221/Strata/releases/download/v0.2.26/strata-q4-lite-0.1.74-windows-x86_64-cuda-cuda13.tar.gz
 ```
 
-`git clone -b v0.1.40.2 https://github.com/Niko1221/Strata.git` でも同じです。手元の古いチェックアウトは使わないで
-ください。エンジンの版（`MIN_ENGINE`）や wheel の固定版がタグと合わなくなります。
+- URL のタグが v0.2.25 / v0.2.26 なのは正しい値です。0.2.27 の署名付きフィードが、Windows・CUDA 13 用のエンジンとして
+  これらのファイルを指しています。
+- どちらにも、エンジン本体、画像エンコーダ用の `strata-vision.exe`、CUDA のライブラリ、署名付きの目録が入っています。
 
-### 2.5 llama.cpp のソース zip（commit 3cf0325）
+### 3.5 Qwen3.8-Flash-Next のモデル
 
-```bat
-mkdir E:\StrataOffline\04_llama
-curl -L -o E:\StrataOffline\04_llama\llama.cpp-3cf0325.zip https://github.com/ggml-org/llama.cpp/archive/3cf03257f219afbe7334045ff7c6a06ac68c627d.zip
-```
-
-保存名は **`llama.cpp-3cf0325.zip`**（commit の先頭7文字）にしてください。setup.py はこの名前で探します。
-
-### 2.6 エンジン
-
-```bat
-mkdir E:\StrataOffline\05_engine
-curl -L -o E:\StrataOffline\05_engine\strata-windows-x64.zip https://github.com/Niko1221/Strata/releases/download/v0.1.40.2/strata-windows-x64.zip
-```
-
-中身は `strata.exe`、`strata-vision.exe`、`BUILD.json`（version 0.1.40.2、archs 75 / 86 / 89 / 120、CUDA 13.0）です。
-3タイプとも同じ zip で動きます。
-
-### 2.7 Python パッケージ（wheel）
-
-オンラインPCの Python 3.12 で、Windows 64bit・Python 3.12 用の wheel を落とします。
-
-```bat
-mkdir E:\StrataOffline\06_wheels
-cd /d E:\StrataOffline
-powershell -Command "Expand-Archive 03_source\Strata-0.1.40.2.zip -DestinationPath C:\work"
-C:\Python312\python.exe -m pip download -d E:\StrataOffline\06_wheels --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp -r C:\work\Strata-0.1.40.2\requirements.txt nvidia-cublas==13.0.2.14 nvidia-cuda-runtime==13.0.96 colorama==0.4.6
-```
-
-次の **18 ファイル** ができれば揃っています（2026-10-07 に pip の依存解決で確認）。
-
-```
-nvidia_cublas-13.0.2.14-py3-none-win_amd64.whl        nvidia_cuda_runtime-13.0.96-py3-none-win_amd64.whl
-numpy-2.5.3-cp312-cp312-win_amd64.whl                 jinja2-3.1.6-py3-none-any.whl
-regex-2026.9.10-cp312-cp312-win_amd64.whl             pyyaml-6.0.3-cp312-cp312-win_amd64.whl
-tqdm-4.70.1-py3-none-any.whl                          requests-2.34.2-py3-none-any.whl
-cmake-4.4.3-py3-none-win_amd64.whl                    ninja-1.13.2-py3-none-win_amd64.whl
-pillow-12.3.0-cp312-cp312-win_amd64.whl               psutil-7.2.2-cp37-abi3-win_amd64.whl
-markupsafe-3.0.3-cp312-cp312-win_amd64.whl            certifi-2026.7.22-py3-none-any.whl
-charset_normalizer-3.5.1-cp312-cp312-win_amd64.whl    idna-3.20-py3-none-any.whl
-urllib3-2.8.0-py3-none-any.whl                        colorama-0.4.6-py2.py3-none-any.whl
-```
-
-`nvidia-cublas` と `nvidia-cuda-runtime` は、release のエンジンが読み込む CUDA 13 のライブラリです（約 0.4 GB）。
-
-### 2.8 モデルファイル
-
-ブラウザでも curl でも構いません。URL の `ed59f92…` は setup.py が固定しているリビジョンです。必ずこのリビジョンから
-落としてください（`main` からではなく）。
-
-共通の前置き（以下 `%R%`）:
+URL の `ed59f92…` は Strata が固定しているリビジョンです。必ずこのリビジョンから落としてください。
 
 ```bat
 set R=https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/resolve/ed59f92082b1e93c0e96d60a8b11aab089b52f09
@@ -225,8 +176,8 @@ set R=https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/resolve
 **タイプA 用（IQ2_XS）**
 
 ```bat
-mkdir E:\StrataOffline\07_models\IQ2_XS
-cd /d E:\StrataOffline\07_models\IQ2_XS
+mkdir E:\StrataOffline\04_models\IQ2_XS
+cd /d E:\StrataOffline\04_models\IQ2_XS
 curl -L -C - -O %R%/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf
 curl -L -C - -O %R%/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf
 ```
@@ -234,429 +185,484 @@ curl -L -C - -O %R%/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf
 **タイプB・C 用（IQ3_S）**
 
 ```bat
-mkdir E:\StrataOffline\07_models\IQ3_S
-cd /d E:\StrataOffline\07_models\IQ3_S
+mkdir E:\StrataOffline\04_models\IQ3_S
+cd /d E:\StrataOffline\04_models\IQ3_S
 curl -L -C - -O %R%/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf
-copy E:\StrataOffline\07_models\IQ2_XS\Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf
+copy E:\StrataOffline\04_models\IQ2_XS\Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf
 ```
 
 **画像エンコーダ（全タイプ共通）**
 
 ```bat
-cd /d E:\StrataOffline\07_models
+cd /d E:\StrataOffline\04_models
 curl -L -C - -O %R%/mmproj-Qwen3.8-Flash-Next-BF16.gguf
 ```
 
-**shard 2 は、どのサイズでも中身が同じファイル**です（SHA-256 が一致。setup.py も同一ファイルとして扱います）。
-IQ2_XS の shard 2 をコピーして名前を変えれば、もう一度落とす必要はありません。`-C -` を付けると、途中で切れた
-ダウンロードを続きから再開できます。
+- shard 2 は、どのサイズでも中身が同じファイルです。IQ2_XS の shard 2 をコピーして名前を変えれば、落とし直す必要はありません。
+- `-C -` を付けると、途中で切れたダウンロードを続きから再開できます。
 
 | ファイル | バイト数 | SHA-256 |
 |---|---:|---|
 | `IQ2_XS/…-IQ2_XS-00001-of-00002.gguf` | 39,225,954,592 | `92cee27ae5bbadcd732416a0f7a7f0acc092399dbbe8f5a5efa707c2ec0a49d7` |
 | `IQ3_S/…-IQ3_S-00001-of-00002.gguf` | 54,817,524,224 | `4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb86465e0f7d2aca3` |
 | `…-00002-of-00002.gguf`（全サイズ共通） | 28,800,138,432 | `316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113` |
-| `mmproj-Qwen3.8-Flash-Next-BF16.gguf`（画像エンコーダ） | 907,543,008 | `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0` |
-| （参考）`IQ3_XXS/…-IQ3_XXS-00001-of-00002.gguf` | 47,039,860,096 | `219ea929900dfa9ef091f3aa473fdba6874b65fcb36526d7d851ac9e95856d15` |
+| `mmproj-Qwen3.8-Flash-Next-BF16.gguf` | 907,543,008 | `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0` |
 
-### 2.9 MTP ドラフト層
+### 3.6 Qwen3.8-Flash-Next の MTP ドラフト層
 
-MTP ドラフト層は投機的デコード用の小さな層で、出力を約2倍速くします。setup.py は Qwen の元チェックポイント（360 GB）から、
-HTTP の範囲指定で MTP の部分（約 5 GB）だけを読み出して作ります。オフラインPCではこれができないので、オンラインPCで
-作ってフォルダごと運びます。**モデルのサイズに関係なく1つで共通**です。
+MTP ドラフト層は投機的デコード用の小さな層で、出力を約2倍速くします。Strata は Qwen の元チェックポイントから、
+HTTP の範囲指定で MTP の部分（約 5 GB）だけを読み出して作ります。オフラインPCではこれができないので、オンラインPCで作って
+フォルダごと運びます。モデルのサイズに関係なく、1つで共通です。
 
-**方法1（手早い）: すでに Strata が入っている PC からコピーする**
+**方法1: Strata をセットアップ済みの PC からコピーする**
 
-Strata をセットアップ済みの PC があれば、その `Strata-data\mtp\` フォルダ（`rt\experts.bin` を含む約 6.5 GB）を
-そのまま `E:\StrataOffline\08_mtp\mtp\` にコピーします。この層を作るツール（`mtp_pack.py` と `mtp_rt.py`）は、
-v0.1.40 から v0.1.40.2 まで変わっていません。
+その PC の `Strata-data\mtp\` フォルダ（`rt\experts.bin` を含む約 6.6 GB）を、そのまま `E:\StrataOffline\05_mtp\mtp\` に
+コピーします。
 
-**方法2: オンラインPCで作る**（GPU は不要。CPU と Python だけで動きます）
+**方法2: オンラインPCで作る**（Terminal に同梱の Python を使います）
 
 ```bat
-:: 2.7 で展開したソースを使う
-cd /d C:\work\Strata-0.1.40.2
-C:\Python312\python.exe -m venv .venv
-.venv\Scripts\python.exe -m pip install --no-index --find-links E:\StrataOffline\06_wheels -r requirements.txt
+:: Terminal を作業用に展開する（パスの短い場所に）
+mkdir C:\w\strata-terminal
+tar -xf E:\StrataOffline\02_terminal\strata-control-0.1.74.4-windows-x86_64.zip -C C:\w\strata-terminal
+cd /d C:\w\strata-terminal
 
-:: llama.cpp の gguf-py を使えるようにする（展開先はパスの短い場所に。長いパスで失敗することがある）
-powershell -Command "Expand-Archive E:\StrataOffline\04_llama\llama.cpp-3cf0325.zip -DestinationPath C:\w"
-set STRATA_GGUF_PY=C:\w\llama.cpp-3cf03257f219afbe7334045ff7c6a06ac68c627d\gguf-py
-
-set M=E:\StrataOffline\08_mtp\mtp
-.venv\Scripts\python.exe tools\mtp_fetch.py fetch  --out %M%
-.venv\Scripts\python.exe tools\mtp_pack.py  --src %M% --experts q2_0 --out %M%\mtp-q2_0.gguf
-.venv\Scripts\python.exe tools\mtp_rt.py    --gguf %M%\mtp-q2_0.gguf --out %M%\rt
-.venv\Scripts\python.exe tools\mtp_fetch.py verify --out %M%
+set M=E:\StrataOffline\05_mtp\mtp
+python\python.exe tools\mtp_fetch.py fetch  --out %M%
+python\python.exe tools\mtp_pack.py  --src %M% --experts q2_0 --out %M%\mtp-q2_0.gguf
+python\python.exe tools\mtp_rt.py    --gguf %M%\mtp-q2_0.gguf --out %M%\rt
+python\python.exe tools\mtp_fetch.py verify --out %M%
 ```
 
-これは setup.py がステップ6で実行するのと同じ3つのコマンドです。最後の `verify` が終了コード 0 で終われば、取得した
-テンソルは固定リビジョンの SHA-256 と一致しています（終了コード 3 は壊れたテンソルがあるという意味）。
-`fetch` は途中で止まっても、もう一度実行すれば続きから再開します。
+- Strata がセットアップのときに実行するのと同じコマンドです。
+- 最後の `verify` が終了コード 0 で終われば、取得したテンソルは固定リビジョンの SHA-256 と一致しています
+  （終了コード 3 は、壊れたテンソルがあるという意味です）。`fetch` は途中で止まっても、もう一度実行すれば続きから再開します。
+- `tar` は Windows 標準の `C:\Windows\System32\tar.exe` です。Git for Windows などの別の tar が先に見つかる環境では、
+  フルパスで呼んでください。
+- できあがった `mtp\` には `tensors\`、`mtp-manifest.json`、`rt\experts.bin` などが入っています。
+  `tensors\` と `mtp-manifest.json` も消さずに運んでください。オフラインPCで Strata がこれを使って照合します。
 
-できあがった `mtp\` フォルダには、`tensors\`、`mtp-manifest.json`、`mtp-q2_0.gguf`、`rt\experts.bin` などが入っています。
-**`tensors\` と `mtp-manifest.json` も消さずに運んでください**。オフラインPCの setup がこれを使って SHA-256 を照合します。
+### 3.7 Qwen4-35B-A3B のモデル
+
+URL の `85a5118…` は Strata が固定しているリビジョンです。必ずこのリビジョンから落としてください。
+
+```bat
+set U=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c
+mkdir E:\StrataOffline\06_qwen4
+cd /d E:\StrataOffline\06_qwen4
+
+:: タイプA 用（UD-IQ4_XS）
+curl -L -C - -O %U%/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+:: タイプB・C 用（UD-IQ3_XXS）
+curl -L -C - -O %U%/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+:: 全タイプ共通（shard 2 と画像エンコーダ）
+curl -L -C - -O %U%/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+curl -L -C - -O %U%/mmproj-BF16.gguf
+```
+
+- shard 2 は、どのサイズでも中身が同じファイルです。Strata は **`UD-Q4_K_XL` の名前のファイル**を探すので、
+  `UD-Q4_K_XL` のフォルダから落として、名前を変えずに使ってください。
+
+| ファイル | バイト数 | SHA-256 |
+|---|---:|---|
+| `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` | 20,516,282,464 | `513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c` |
+| `Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf` | 17,214,963,808 | `5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb` |
+| `Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`（共通） | 11,520,258,240 | `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` |
+| `mmproj-BF16.gguf`（共通） | 902,822,144 | `db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e` |
+
+### 3.8 Qwen4-35B-A3B の MTP ドラフト層
+
+Qwen4 のドラフト層（`mtp-rt`）も、Qwen の元チェックポイントから作ります。モデルのサイズに関係なく、1つで共通です。
+
+**方法1: Strata で Qwen4 の UD 系をセットアップ済みの PC からコピーする**
+
+その PC の `Strata-data\models\qwen4-35b-a3b\mtp-rt\` フォルダ（約 0.9 GB）を、そのまま
+`E:\StrataOffline\06_qwen4\mtp-rt\` にコピーします。中身は `dense.bin`、`dense.txt`、`experts.bin`、`experts.txt` です。
+
+**方法2: オンラインPCで作る**（3.6 の方法2で展開した Terminal を使います）
+
+```bat
+cd /d C:\w\strata-terminal
+set W=C:\w\qwen4-mtp-work
+python\python.exe tools\mtp_fetch.py fetch --out %W% --repo https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/849378c8db0d4537b7c6731738147378729d8920/
+python\python.exe tools\mtp_pack.py --src %W% --experts q8_0 --out %W%\mtp-q8_0.gguf
+python\python.exe tools\mtp_rt.py --gguf %W%\mtp-q8_0.gguf --out E:\StrataOffline\06_qwen4\mtp-rt
+rmdir /s /q %W%
+```
+
+- Strata が Qwen4 のセットアップで実行するのと同じ3つのコマンドです（約 5 GB を読み出します。作業フォルダは最後に消して構いません）。
+- この方法2は、手順書の作成時に単体では実行していません。うまくいかないときは方法1を使ってください。
 
 ---
 
-## 3. SHA-256 を確かめる
+## 4. SHA-256 を確かめる
 
-運ぶ前にオンラインPCで確認しておきます。オフラインPCでは、`.done` の付いたファイルは中身を調べずに使われます。
+運ぶ前にオンラインPCで確かめます。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 E:\StrataOffline\05_engine\strata-windows-x64.zip
-Get-FileHash -Algorithm SHA256 E:\StrataOffline\07_models\IQ2_XS\*.gguf
-Get-FileHash -Algorithm SHA256 E:\StrataOffline\07_models\IQ3_S\*.gguf
-Get-FileHash -Algorithm SHA256 E:\StrataOffline\07_models\mmproj-Qwen3.8-Flash-Next-BF16.gguf
+Get-FileHash -Algorithm SHA256 E:\StrataOffline\02_terminal\*.zip
+Get-FileHash -Algorithm SHA256 E:\StrataOffline\03_engine\*.tar.gz
+Get-FileHash -Algorithm SHA256 E:\StrataOffline\04_models\IQ2_XS\*.gguf
+Get-FileHash -Algorithm SHA256 E:\StrataOffline\04_models\IQ3_S\*.gguf
+Get-FileHash -Algorithm SHA256 E:\StrataOffline\04_models\*.gguf
+Get-FileHash -Algorithm SHA256 E:\StrataOffline\06_qwen4\*.gguf
 ```
 
 （コマンドプロンプトなら `certutil -hashfile <ファイル> SHA256`）
 
-| ファイル | バイト数 | SHA-256（GitHub が公開している値） |
+| ファイル | バイト数 | SHA-256 |
 |---|---:|---|
-| `strata-windows-x64.zip`（v0.1.40.2） | 135,496,886 | `02901f0cd0691ab33ec827e354ffa72e1ab4f19a093f0280c6deb7327b26eb30` |
+| `strata-control-0.1.74.4-windows-x86_64.zip` | 63,427,380 | `2e69d2693ae79f278dcd109ebc6cc182f459d4950558cc97c69a351c7fa19611` |
+| `strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz` | 513,439,435 | `565f9ef08481ea807edc19f9ea6f9b30356758089c0eb2bf6265e84c3379b186` |
+| `strata-q4-lite-0.1.74-windows-x86_64-cuda-cuda13.tar.gz` | 590,268,886 | `11ed1b77d2142d684bb708d76c8168f39290473fb99845c8091d799025c708dd` |
 
-モデルの値は [2.8](#28-モデルファイル) の表のとおりです。
+モデルの値は [3.5](#35-qwen38-flash-next-のモデル) と [3.7](#37-qwen4-35b-a3b-のモデル) の表のとおりです。
 
-エンジンについて補足します。setup.py は通常、エンジン zip を GitHub の API が公開する SHA-256 と照合します。
-`--prebuilt` にローカルフォルダを指定すると照合先が無いため、**警告を出して照合せずに入れます**。そのため、
-ここで手で確かめておくことが大事です。
+オフラインPCでも、次の照合は Strata が自分で行います。
 
----
-
-## 4. オフラインPC: ドライバと Python
-
-1. **NVIDIA ドライバ**（`02_driver\`）をインストールして再起動します。`nvidia-smi` を実行し、ドライバが 580 以上で、
-   GPU が表示されることを確認します。
-2. **Python 3.12** のフォルダをコピーして配置します。インストーラーも PATH の設定も要りません。
-
-   ```bat
-   robocopy E:\StrataOffline\01_python\Python312 C:\Python312 /E
-   C:\Python312\python.exe --version
-   :: → Python 3.12.10
-   ```
-
-   **配置したあとで `C:\Python312` を移動したり名前を変えたりしないでください**。5 で作る .venv は、元の Python の
-   場所を絶対パスで記録します（`.venv\pyvenv.cfg` の `home = C:\Python312`）。移動すると .venv が動かなくなります。
-   移動した場合は、.venv を消して 5 からやり直します。
-3. Windows の仮想メモリ（ページファイル）は「システム管理サイズ」にしておきます。4 GB 未満だと setup が警告を出し、
-   モデルが起動しないことがあります。
+- **エンジン**: 目録の署名と、中の全ファイルのハッシュ。改ざんされたファイルや壊れたファイルは入りません。
+- **モデルと画像エンコーダ**: 固定のサイズと SHA-256。合わないファイルは使われず、ネットから取り直そうとして止まります。
+- **Qwen3.8-Flash-Next の MTP**: 固定リビジョンのテンソルの SHA-256。
 
 ---
 
-## 5. オフラインPC: ソース・.venv・pip.ini
+## 5. オフラインPC: ドライバ・Terminal・エンジン
 
-以下では、Strata を `C:\Strata`、データを `C:\Strata-data`（setup.py の既定は「Strata フォルダの隣の
-`Strata-data`」）、運んだファイルを `C:\StrataOffline` に置くとします。
+### 5.1 ドライバ
 
-**データフォルダは SSD に置いてください**。HDD だと、29 GB の表をランダムに読むときにプロンプトの処理が数分止まる
-ことがあります。
+`01_driver\` のドライバをインストールして再起動します。`nvidia-smi` を実行し、ドライバが **580.65 以上**であること、
+GPU が表示されることを確かめます。
+
+### 5.2 運んだファイルをコピーする
 
 ```bat
-:: 運んだファイルをローカルにコピー（wheel は後の更新でも使うので残しておく）
 robocopy E:\StrataOffline C:\StrataOffline /E
-
-:: ソースを展開して C:\Strata にする（パスが短いほど安全）
-powershell -Command "Expand-Archive C:\StrataOffline\03_source\Strata-0.1.40.2.zip -DestinationPath C:\"
-ren C:\Strata-0.1.40.2 Strata
-
-:: 配置した Python 3.12 をフルパスで呼んで .venv を作る
-C:\Python312\python.exe -m venv C:\Strata\.venv
 ```
 
-**PATH を通す必要はありません**。理由は次のとおりです。
+（ディスクに余裕が無ければ、モデルと MTP は 6 章で外付けディスクから直接コピーして構いません。）
 
-- START-HERE.bat は、`.venv\Scripts\python.exe` があればそれを直接実行します。PATH から Python を探すのは .venv が
-  無いときだけです。
-- setup.py・サーバー・チューニング・モデル準備のツールは、子プロセスもすべて自分を動かしている Python
-  （`.venv\Scripts\python.exe`）で起動します。setup が書く起動スクリプトにも、その絶対パスが入ります。
-- .venv の `python.exe` は、`.venv\pyvenv.cfg` に記録された元の Python（`home = C:\Python312`）を直接使います。
+### 5.3 Terminal を展開する
 
-Python の場所が必要なのは .venv を作るこの1回だけで、それもフルパスで渡します。
-
-確認したこと: 2026-10-07 に、インストール済みの Python 3.12.10 のフォルダを別の場所にコピーしました。PATH に Python が
-無い状態（`where python` で見つからない状態）で、そこから .venv を作り、.venv の Python で `ssl`・`ctypes` の
-読み込みと `pip --version` が動くことを確かめました。
-
-**.venv を作る前に START-HERE.bat を実行しないでください**。.venv が無いと、START-HERE.bat は PATH から Python を探し、
-見つからなければ winget や python.org からのインストールを試みて止まります。
-
-次に、**`C:\Strata\.venv\pip.ini`** をメモ帳で作り、以下を書きます。
-
-```ini
-[global]
-no-index = true
-find-links = C:\StrataOffline\06_wheels
-```
-
-これで、この .venv の pip は PyPI に行かず、wheel フォルダだけからインストールします。PC 全体の pip 設定は変わりません。
-確認:
+インストーラー（`install.ps1`）はネットに接続するので使いません。zip を展開します。管理者権限は要りません。
 
 ```bat
-C:\Strata\.venv\Scripts\python.exe -m pip config list
-:: global.find-links='C:\\StrataOffline\\06_wheels' と global.no-index='true' が出れば OK
+mkdir C:\Strata\terminal
+tar -xf C:\StrataOffline\02_terminal\strata-control-0.1.74.4-windows-x86_64.zip -C C:\Strata\terminal
+cd /d C:\Strata\terminal
+bin\strata.cmd --version
+:: → strata 0.2.27 (build 0.1.74.4; python 3.12.15 at C:\Strata\terminal\python\python.exe)
 ```
+
+- 以下のコマンドは、すべて `C:\Strata\terminal` で `bin\strata.cmd` として実行します。
+- どこからでも `strata` と打ちたい場合は、Windows の「環境変数」の画面でユーザーの `Path` に `C:\Strata\terminal\bin` を
+  足してください（`setx PATH ...` は既存の値を切り詰めることがあるので使いません）。
+- PC に別の Python が入っていても関係ありません。Terminal は同梱の Python だけを使います。
+- パスは短くしてください。長いパスだと、展開や起動で失敗することがあります。
+
+### 5.4 エンジンを入れる
+
+使うモデルの分だけ入れます。
+
+```bat
+cd /d C:\Strata\terminal
+:: Qwen3.8-Flash-Next 用
+bin\strata.cmd components install-file C:\StrataOffline\03_engine\strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz
+:: Qwen4-35B-A3B 用
+bin\strata.cmd components install-file C:\StrataOffline\03_engine\strata-q4-lite-0.1.74-windows-x86_64-cuda-cuda13.tar.gz
+```
+
+Flash-Next 用では、次のように出ます。
+
+```
+  Unpacking the engine file
+  Checking the package signature and every file
+  Test-starting engine 0.1.73 windows-x86_64-cuda-cuda13 before switching to it
+  Switching to engine 0.1.73 windows-x86_64-cuda-cuda13
+  Engine 0.1.73 is installed and will be used on the next start
+Engine  none -> 0.1.73   updated (tested: no model is installed yet, so the engine was run with --version only)
+```
+
+- ネットには接続しません。署名、全ファイルのハッシュ、この PC の GPU とドライバに合うかを確かめてから入れます。
+- 入る場所は次のとおりです。
+  - Flash-Next 用: `%LOCALAPPDATA%\Strata\components\engine\0.1.73-windows-x86_64-cuda-cuda13\`
+  - Qwen4 用: `%LOCALAPPDATA%\Strata\components\shapes\q4_lite\engine\0.1.74-windows-x86_64-cuda-cuda13\`
+- モデルを起動している間は入れられません（「is serving」と聞かれます）。`launch --stop` で止めてから実行してください。
 
 ---
 
 ## 6. オフラインPC: ファイルを所定の場所に置く
 
-### 6.1 llama.cpp
+データフォルダを `C:\Strata-data` とします。**SSD に置いてください**。HDD だと、大きな表をランダムに読むときに
+プロンプトの処理が数分止まることがあります。
+
+置くのはファイルだけです。ほかに作るものはありません。初回の起動で、Strata が固定のサイズと SHA-256 でファイルを
+照合します（ネットは使いません。数分かかります）。
+
+### 6.1 Qwen3.8-Flash-Next
+
+空き容量の目安は、タイプA（IQ2_XS）が約 85 GB、タイプB・C（IQ3_S）が約 100 GB です。
 
 ```bat
-copy C:\StrataOffline\04_llama\llama.cpp-3cf0325.zip C:\Strata\third_party\
-type nul > C:\Strata\third_party\llama.cpp-3cf0325.zip.done
+:: モデル（タイプA）
+robocopy C:\StrataOffline\04_models\IQ2_XS C:\Strata-data\models\IQ2_XS *.gguf
+:: モデル（タイプB・C）
+robocopy C:\StrataOffline\04_models\IQ3_S C:\Strata-data\models\IQ3_S *.gguf
+:: 画像エンコーダ（モデルのフォルダではなく、1つ上の models\ に置く）
+copy C:\StrataOffline\04_models\mmproj-Qwen3.8-Flash-Next-BF16.gguf C:\Strata-data\models\
+:: MTP ドラフト層
+robocopy C:\StrataOffline\05_mtp\mtp C:\Strata-data\mtp /E
 ```
 
-`.done` が無いと、setup.py は GitHub から落とし直そうとして止まります。setup はこの zip を
-`third_party\llama.cpp\` に展開したあと、zip と `.done` を消します。
+置き場所は次のコマンドで確かめられます（フォルダ名とファイルの大きさを読むだけです）。
 
-### 6.2 モデル
+```bat
+bin\strata.cmd models explain IQ3_S --data-dir C:\Strata-data
+```
 
-モデルのフォルダ名はサイズ名そのもの（Qwen 本体の場合）です。
+`Uses: C:\Strata-data\models\IQ3_S` と出て、「will download the model」と出なければ合っています。
+
+### 6.2 Qwen4-35B-A3B
+
+すべて `C:\Strata-data\models\qwen4-35b-a3b\` に置きます。初回の起動で、Strata が同じフォルダにエンジン用の
+ファイル（`trunk40-UD-….gguf`、約 17〜20 GB）を作ります。データフォルダの `packs\` にも小さなフォルダ（約 0.8 GB）を作ります。
+空き容量の目安は、タイプA が約 60 GB、タイプB・C が約 50 GB です。
 
 **タイプA**
 
 ```bat
-mkdir C:\Strata-data\models\IQ2_XS
-robocopy C:\StrataOffline\07_models\IQ2_XS C:\Strata-data\models\IQ2_XS *.gguf
+set Q=C:\Strata-data\models\qwen4-35b-a3b
+mkdir %Q%
+copy C:\StrataOffline\06_qwen4\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf %Q%\
+copy C:\StrataOffline\06_qwen4\Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf %Q%\
+copy C:\StrataOffline\06_qwen4\mmproj-BF16.gguf %Q%\
+robocopy C:\StrataOffline\06_qwen4\mtp-rt %Q%\mtp-rt /E
 ```
 
 **タイプB・C**
 
 ```bat
-mkdir C:\Strata-data\models\IQ3_S
-robocopy C:\StrataOffline\07_models\IQ3_S C:\Strata-data\models\IQ3_S *.gguf
+set Q=C:\Strata-data\models\qwen4-35b-a3b
+mkdir %Q%
+copy C:\StrataOffline\06_qwen4\Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf %Q%\
+copy C:\StrataOffline\06_qwen4\Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf %Q%\
+copy C:\StrataOffline\06_qwen4\mmproj-BF16.gguf %Q%\
+robocopy C:\StrataOffline\06_qwen4\mtp-rt %Q%\mtp-rt /E
 ```
 
-モデルの shard には `.done` が無くても構いません。setup.py は、手でコピーされた shard を中のテンソル目録と照らし合わせ、
-最後まで揃っていれば自分で `.done` を書きます。自分で作っても問題ありません（[7](#7-done-ファイルの作り方)）。
-
-`C:\StrataOffline` のコピーが不要なら、`robocopy` の代わりに `move` を使えばディスクを倍使わずに済みます。
-
-### 6.3 画像エンコーダ（mmproj）
-
-モデルのフォルダではなく、その **1つ上の `C:\Strata-data\models\`** に置き、**`.done` を必ず作ります**。
-
-```bat
-copy C:\StrataOffline\07_models\mmproj-Qwen3.8-Flash-Next-BF16.gguf C:\Strata-data\models\
-type nul > C:\Strata-data\models\mmproj-Qwen3.8-Flash-Next-BF16.gguf.done
-```
-
-モデルの shard とは違い、setup は mmproj の中身を確かめて `.done` を作ることをしません。`.done` が無いと、
-ファイルがあっても Hugging Face から落とし直そうとして止まります。
-
-### 6.4 MTP ドラフト層
-
-```bat
-robocopy C:\StrataOffline\08_mtp\mtp C:\Strata-data\mtp /E
-```
-
-`C:\Strata-data\mtp\rt\experts.bin` があれば、setup は MTP の取得をしません。その代わりに SHA-256 の照合
-（オフラインでできます）と、トークン表（`draft_vocab`）の配置だけを行います。
-
-### 6.5 置いたあとの形
+### 6.3 置いたあとの形
 
 ```
-C:\Strata\
-  .venv\               (pip.ini を含む)
-  third_party\llama.cpp-3cf0325.zip
-  third_party\llama.cpp-3cf0325.zip.done
-  setup.py, START-HERE.bat, ...
+C:\Strata\terminal\                 （Terminal。bin\strata.cmd、python\ など）
 C:\Strata-data\
   models\mmproj-Qwen3.8-Flash-Next-BF16.gguf
-  models\mmproj-Qwen3.8-Flash-Next-BF16.gguf.done
   models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf
   models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf
-  mtp\rt\experts.bin   (ほか mtp 一式)
-C:\StrataOffline\
-  05_engine\strata-windows-x64.zip
-  06_wheels\*.whl
+  mtp\rt\experts.bin                （ほか Flash-Next の mtp 一式）
+  models\qwen4-35b-a3b\Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+  models\qwen4-35b-a3b\Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+  models\qwen4-35b-a3b\mmproj-BF16.gguf
+  models\qwen4-35b-a3b\mtp-rt\dense.bin   （ほか dense.txt、experts.bin、experts.txt）
+%LOCALAPPDATA%\Strata\components\   （5.4 で入れたエンジン）
 ```
+
+（タイプB・C の例です。タイプA は `IQ2_XS`、`UD-IQ4_XS` に読み替えてください。）
 
 ---
 
-## 7. `.done` ファイルの作り方
+## 7. オフラインPC: Qwen3.8-Flash-Next を起動する
 
-### 7.1 仕組み
-
-setup.py は、ダウンロードを最後まで終えたファイルの隣に **`<元のファイル名>.done`** という目印ファイルを書きます。
-次回からは、この目印があればそのファイルを「取得済み」とみなし、サーバーに問い合わせません
-（`setup.py` の `done()` と `mark()`）。
-
-- 判定は **ファイルがあるかどうかだけ** で、中身は見ません（setup 自身は日時を1行書きます）。空のファイルで構いません。
-- 名前は **元のファイル名の全体 + `.done`** です。拡張子を置き換えるのではなく後ろに足します。
-  例: `llama.cpp-3cf0325.zip` → `llama.cpp-3cf0325.zip.done`
-- 置き場所は対象ファイルと **同じフォルダ** です。
-- `.done` があると中身を確かめずに使うので、作る前に [3](#3-sha-256-を確かめる) で SHA-256 を確認しておいてください。
-  やり直させたいときは `.done` を消します。
-
-### 7.2 この手順で `.done` が必要なもの
-
-| ファイル | `.done` | 理由 |
-|---|---|---|
-| `C:\Strata\third_party\llama.cpp-3cf0325.zip` | **必要** | 無いと GitHub から落とそうとして止まる |
-| `C:\Strata-data\models\mmproj-Qwen3.8-Flash-Next-BF16.gguf` | **必要** | 無いと Hugging Face から落とそうとして止まる |
-| モデルの shard（`…-0000N-of-00002.gguf`） | 任意 | setup が中身を確かめて自分で作る |
-| エンジン zip | 不要 | `--prebuilt` のフォルダからコピーされる |
-| MTP（`mtp\`） | 不要 | `rt\experts.bin` があるかどうかで判断される |
-
-### 7.3 作り方（どれでも同じ結果になります）
-
-**コマンドプロンプト**（空のファイル）
+### 7.1 `--plan` で確かめる（何も変更しません）
 
 ```bat
-type nul > "C:\Strata\third_party\llama.cpp-3cf0325.zip.done"
+cd /d C:\Strata\terminal
+:: タイプA
+bin\strata.cmd launch --plan --family qwen --model IQ2_XS --data-dir C:\Strata-data --context 204800 --vision gpu --drafting mtp --no-tui
+:: タイプB・C
+bin\strata.cmd launch --plan --family qwen --model IQ3_S --data-dir C:\Strata-data --context 204800 --vision gpu --drafting mtp --no-tui
 ```
 
-**PowerShell**（空のファイル）
+ファイルが揃っていれば、次のように出ます（IQ2_XS で確かめた表示）。
 
-```powershell
-New-Item -ItemType File -Path "C:\Strata\third_party\llama.cpp-3cf0325.zip.done"
+```
+Plan for 'IQ2_XS 200K':
+  model     Qwen3.8-Flash-Next IQ2_XS, 68 GB
+  context   200K    pictures on (the picture reader runs on the graphics card)    parallel fit to your card
+  download  Nothing to download: the model is already on this computer.
+  drafting  MTP
+  tuning    skip    access This computer only, port 8080
+  ...
+Nothing was changed.
 ```
 
-**PowerShell**（setup.py と同じく日時を書く）
+- `download` の行が **「Nothing to download」** であることを必ず確かめてください。
+  - `About ... GB to download: the model (...)` → モデルの置き場所か名前が違う（6.1）
+  - `... and the draft layer (5.2 GB)` → MTP の置き場所が違う（6.1）
+  - `The engine for your graphics card is downloaded first` → エンジンが入っていない（5.4）
+- `drafting` が `MTP` であることも確かめます。
 
-```powershell
-Set-Content -Path "C:\Strata\third_party\llama.cpp-3cf0325.zip.done" -Value (Get-Date -Format "yyyy-MM-dd HH:mm") -Encoding utf8
-```
-
-**フォルダ内の全 GGUF にまとめて作る**（PowerShell。任意）
-
-```powershell
-Get-ChildItem C:\Strata-data\models\IQ3_S\*.gguf | ForEach-Object { New-Item -ItemType File -Path ($_.FullName + ".done") -Force }
-```
-
-**エクスプローラーで作る場合の注意**: 「新規作成 → テキスト文書」で作って名前を変えると、拡張子が非表示の設定では
-`llama.cpp-3cf0325.zip.done.txt` になってしまいます。表示タブの「ファイル名拡張子」をオンにしてから名前を付けてください。
-作ったら `dir C:\Strata\third_party` で名前を確かめます。
-
----
-
-## 8. オフラインPC: setup を実行する
-
-### 8.1 インストール（モデルの準備まで。起動はしない）
-
-コマンドプロンプトで実行します。`--prebuilt` のフォルダ名の最後には `\` を付けます。
-
-**タイプA（64 GB / RTX PRO 4000 Blackwell 24 GB）**
+### 7.2 初回の起動（チューニングして、設定を保存する）
 
 ```bat
-cd /d C:\Strata
-START-HERE.bat --family qwen --model IQ2_XS --context 204800 --vision yes --yes --no-start --prebuilt C:\StrataOffline\05_engine\
+cd /d C:\Strata\terminal
+:: タイプA
+bin\strata.cmd launch --family qwen --model IQ2_XS --data-dir C:\Strata-data --context 204800 --vision gpu --drafting mtp --tune quick --save-preset "IQ2_XS 200K" --yes --no-tui
+:: タイプB・C
+bin\strata.cmd launch --family qwen --model IQ3_S --data-dir C:\Strata-data --context 204800 --vision gpu --drafting mtp --tune quick --save-preset "IQ3_S 200K" --yes --no-tui
 ```
-
-**タイプB（256 GB / RTX 2000 Ada 16 GB）**
-
-```bat
-cd /d C:\Strata
-START-HERE.bat --family qwen --model IQ3_S --context 204800 --vision yes --yes --no-start --prebuilt C:\StrataOffline\05_engine\
-```
-
-**タイプC（256 GB / 12 GB）**
-
-```bat
-cd /d C:\Strata
-START-HERE.bat --family qwen --model IQ3_S --context 204800 --vision yes --yes --no-start --prebuilt C:\StrataOffline\05_engine\
-```
-
-オプションの意味:
 
 | オプション | 意味 |
 |---|---|
-| `--family qwen` | Qwen3.8-Flash-Next 本体 |
-| `--model` / `--context` | [1](#1-pc-ごとのモデルと設定) の表のとおり |
-| `--vision yes` | 画像を使う。エンコーダは GPU で動く（`C:\Strata-data\models\` の mmproj と `.done` が必要） |
-| `--yes` | 残りの質問は推奨の答えで進める（KV キャッシュは 8-bit、実験的機能はオフ） |
-| `--no-start` | インストールだけして起動しない（次の `--calibrate` のため） |
-| `--prebuilt <フォルダ>` | エンジン zip をこのフォルダからコピーする |
+| `--family qwen` | Qwen3.8-Flash-Next（ISTA-DASLab のファイル） |
+| `--model` / `--context` | [2](#2-pc-ごとのモデルと設定) の表のとおり |
+| `--data-dir C:\Strata-data` | モデル・画像エンコーダ・MTP を置いたフォルダ |
+| `--vision gpu` | 画像を GPU で読む |
+| `--drafting mtp` | 運んだ MTP ドラフト層を使う |
+| `--tune quick` | この PC 向けに設定を測って決める（約 20 分。その間 PC は重くなります） |
+| `--save-preset 名前` | この設定に名前を付けて保存する（2回目からはこの名前で起動） |
+| `--yes` | 残りの質問は推奨の答えで進める |
+| `--no-tui` | 画面（TUI）を出さず、起動したらアドレスを表示して戻る。サーバーは動き続ける |
 
-途中で出る主な表示と、その意味:
+進み方:
 
-- `[ok] ... already installed`（Python パッケージ）、または pip がローカルの wheel からインストールする表示
-- `Strata engine copied` と `could not get a SHA-256 for strata-windows-x64.zip from GitHub ... NOT verified.
-  Installing it as it is.`: ローカルフォルダを指定したときの想定どおりの動作です（[3](#3-sha-256-を確かめる) で確認済みなら問題ありません）
-- `llama.cpp source already downloaded`: `.done` が効いています
-- `images: on`
-- `KV streaming on: the context's KV cache lives in RAM (2.8 GB), more experts fit in VRAM`
-  （判定に使うのは搭載 RAM の総量で、空き容量ではありません。3タイプとも条件を満たすので `KV streaming off: ...` は
-  出ないはずです。出た場合は、Windows が認識している RAM の量を確かめてください。`--kv-streaming on` を足すと、
-  判定に関係なく有効にできます）
-- `model files present`
-- `vision encoder already downloaded` と `vision encoder: C:\Strata-data\models\mmproj-Qwen3.8-Flash-Next-BF16.gguf`:
-  mmproj の `.done` が効いています
-- `MTP draft layer: C:\Strata-data\mtp\rt`
-- 最後に `All set.`
+1. モデルと画像エンコーダの SHA-256 の照合（数分）
+2. モデルの準備（`C:\Strata-data\packs\` にトークナイザなどを書く）
+3. MTP の照合
+4. 実行設定の作成（KV ストリーミングもここで決まる）
+5. チューニング（約 20 分）
+6. サーバーの起動。アドレスが表示されたら完了
 
-**タイプC だけの表示**: VRAM が 14 GB 未満なので、「ドラフト層のトークン表を `--draft-vocab en` にすると VRAM が
-空く」という提案が出ます。これは提案だけで、設定は変わりません。既定の `cjk` は日本語・中国語・韓国語を含むので、
-**日本語で使うなら既定のままにしてください**。英語とコードしか使わない場合や、起動時に
-"the draft head does not fit" と出て止まる場合だけ、`--draft-vocab en` を検討してください。
-
-**タイプC だけの表示（画像）**: VRAM が 12.5 GB 以下で画像を GPU で処理する場合、setup は次の提案（tip）を出します。
-「画像のリクエストが止まるようなら `--vram-reserve-mib 1000` で setup をやり直す」。これも提案だけで、設定は
-変わりません。実際に画像のリクエストが止まったときだけ、8.1 のコマンドに `--vram-reserve-mib 1000` を足して
-もう一度実行してください。足すと VRAM が少し多く空くので、文章の出力はわずかに遅くなります。
-
-### 8.2 自動チューニング（PC ごとに必ず実行）
-
-`--yes` や `--no-start` を付けると、setup はチューニングを勧めません。インストールのあとで別に実行します。
-
-```bat
-cd /d C:\Strata
-START-HERE.bat --calibrate --no-start
-```
-
-- 実際のエンジンを起動し、内蔵の3つのプロンプトで出力速度を測ります。ネットには接続しません。約 5〜10 分かかり、その間 PC は重くなります。
-- 測る設定は次の3つです。既定値より 3% 以上速くなったものだけを採用します。
-  - `--pcie-frac`: GPU に無いエキスパートのうち、PCIe で GPU に送って計算する割合
-  - `--spec-min-p`: ドラフトの推測をどこまで伸ばすか
-  - `--pool-workers`: エキスパートを計算する CPU スレッドの数
-- 結果は2か所に保存されます。
-  - モデルの設定（`C:\Strata\strata-iq3_s.json` など）
-  - PC ごとの記録（`%APPDATA%\Strata\settings.json`）
-  
-  同じ PC・同じモデル・同じコンテキストで入れ直すと、記録した値が自動で使われます。
-- 記録は「GPU 名・VRAM・CPU・RAM・モデル・コンテキスト・画像の有無」ごとです。**他の PC で測った値は使えません**。
-  同じタイプでも、PC ごとに実行してください。
-- `the tuning did not finish` と出た場合は、既定の設定のまま使えます。エンジンのログの最後を確認してから、もう一度実行してください。
-
-### 8.3 起動と確認
-
-```bat
-cd /d C:\Strata
-START-HERE.bat
-```
-
-- ブラウザで <http://127.0.0.1:8080/> が開けば完了です。
-- API の場所:
-  - OpenAI 互換: `http://127.0.0.1:8080/v1`
-  - Anthropic 互換: `http://127.0.0.1:8080/v1/messages`
-- 2回目以降も `START-HERE.bat` だけで起動します。起動のたびに、入っているエンジンが setup.py の必要とする版
-  （`MIN_ENGINE` = 0.1.40.2）以上かを確かめます。以上であれば、ネットには接続しません。
-- 他の PC から使う場合は、必ず API キーを付けてください（付けないと LAN 内の誰でも使えます）。
-
-  ```bat
-  START-HERE.bat --host 0.0.0.0 --api-key <長いランダムな文字列>
-  ```
+- チューニングの結果は PC ごとに保存されます。同じタイプでも、PC ごとに実行してください。測り直すときは `--retune` を足します。
+- ドラフトのトークン表（`--draft-vocab`）は、日本語の Windows なら既定の `cjk` になります。日本語で使うなら既定のままにしてください。
+  タイプC で起動時に "the draft head does not fit" と出て止まる場合だけ、`--draft-vocab en` か `--mtp off` を足します。
 
 ---
 
-## 9. 別のバージョンにするとき
+## 8. オフラインPC: Qwen4-35B-A3B を起動する
 
-モデルファイルと MTP ドラフト層はそのまま使い回せます。新しいタグの `setup.py` を開き、次の値を確かめて、
+Qwen3.8-Flash-Next が動いている場合は、先に `bin\strata.cmd launch --stop` で止めてください（ポートが同じ 8080 のため）。
+両方を同時に動かす場合は、片方に `--port 8081` などを足します。
+
+### 8.1 `--plan` で確かめる（何も変更しません）
+
+```bat
+cd /d C:\Strata\terminal
+:: タイプA
+bin\strata.cmd launch --plan --family qwen4-35b-a3b --model ud-iq4_xs --data-dir C:\Strata-data --context 262144 --vision on --no-tui
+:: タイプB・C
+bin\strata.cmd launch --plan --family qwen4-35b-a3b --model ud-iq3_xxs --data-dir C:\Strata-data --context 262144 --vision on --no-tui
+```
+
+ファイルが揃っていれば、次のように出ます（UD-IQ3_XXS・RTX 5060 Ti 16 GB で確かめた表示）。
+
+```
+Plan for 'UD-IQ3_XXS 256K':
+  model     Qwen Qwen4-35B-A3B UD-IQ3_XXS, 31 GB
+  context   256K    pictures on    parallel fit to your card
+  download  Nothing to download: the model is already on this computer.
+  drafting  MTP sidecar (on; --mtp off turns it off)
+  tuning    skip    access This computer only, port 8080
+  [!] Qwen Qwen4-35B-A3B UD-IQ3_XXS: may run slower.
+  ...
+Nothing was changed.
+```
+
+- `download` の行が **「Nothing to download」**、`drafting` の行が **`MTP sidecar (on ...)`** であることを確かめます。
+- `[!] ... may run slower.` は、GPU にモデルが全部は載らず、一部を RAM から読むという注意です。そのまま進めて構いません。
+
+### 8.2 初回の起動（設定を保存する）
+
+```bat
+cd /d C:\Strata\terminal
+:: タイプA
+bin\strata.cmd launch --family qwen4-35b-a3b --model ud-iq4_xs --data-dir C:\Strata-data --context 262144 --vision on --save-preset "Qwen4 IQ4_XS 256K" --yes --no-tui
+:: タイプB・C
+bin\strata.cmd launch --family qwen4-35b-a3b --model ud-iq3_xxs --data-dir C:\Strata-data --context 262144 --vision on --save-preset "Qwen4 IQ3_XXS 256K" --yes --no-tui
+```
+
+| オプション | 意味 |
+|---|---|
+| `--family qwen4-35b-a3b` | Qwen4-35B-A3B |
+| `--model ud-iq4_xs` / `ud-iq3_xxs` | Unsloth の GGUF のサイズ（[2](#2-pc-ごとのモデルと設定) の表のとおり） |
+| `--context 262144` | 256K |
+| `--vision on` | 画像を読む（CPU で読みます） |
+| `--save-preset 名前` | この設定に名前を付けて保存する |
+
+進み方:
+
+1. モデルと画像エンコーダの SHA-256 の照合（数分）
+2. エンジン用のファイル（`trunk40-UD-….gguf`）と `packs\` の準備（数分。初回だけ）
+3. 実行設定の作成とサーバーの起動。アドレスが表示されたら完了
+
+- 考える強さを変えるときは `--effort off|low|high|xhigh` を足します（既定は `high`）。
+- 起動時に GPU のメモリが足りずに止まる場合は、`--mtp off` を足します（VRAM が約 1 GB 減り、出力は遅くなります）。
+
+### 8.3 動作の確認（7・8 共通）
+
+- ブラウザで <http://127.0.0.1:8080/> を開きます（`--open` を付けると、起動時に自動で開きます）。
+- API の場所:
+  - OpenAI 互換: `http://127.0.0.1:8080/v1`
+  - Anthropic 互換: `http://127.0.0.1:8080/v1/messages`
+
+---
+
+## 9. 2回目からの起動・停止
+
+```bat
+cd /d C:\Strata\terminal
+bin\strata.cmd launch --preset "IQ3_S 200K" --no-tui          :: Qwen3.8-Flash-Next を起動
+bin\strata.cmd launch --preset "Qwen4 IQ3_XXS 256K" --no-tui  :: Qwen4-35B-A3B を起動
+bin\strata.cmd launch --status                                :: 動いているか
+bin\strata.cmd launch --stop                                  :: 停止
+bin\strata.cmd launch --list-presets                          :: 保存した設定の一覧
+```
+
+（タイプA は `"IQ2_XS 200K"`、`"Qwen4 IQ4_XS 256K"`。）
+
+- 保存した設定で起動するときは、何もダウンロードしません。
+- **他の PC から使う場合**は `--access lan` を足します。API キーが自動で作られ、`bin\strata.cmd launch --show-key` で
+  表示できます。キー無し（`--no-api-key`）でも起動はしますが、LAN 内の誰でも使えるので勧めません。
+
+  ```bat
+  bin\strata.cmd launch --preset "IQ3_S 200K" --access lan --save-preset "IQ3_S 200K" --no-tui
+  ```
+
+- `strata update` と `install.ps1` はネットに接続するので、オフラインPCでは使えません。更新は 10 章の手順で行います。
+
+---
+
+## 10. 別のバージョンにするとき
+
+モデルファイルと MTP ドラフト層は、固定リビジョンが変わらない限りそのまま使えます。オンラインPCで次を確かめ、
 変わったものだけ集め直してください。
 
-| setup.py の値 | 変わっていたら |
-|---|---|
-| `CMakeLists.txt` の `project(strata VERSION …)` と `MIN_ENGINE` | 同じタグの release からエンジン zip を落とす（ソースとエンジンのタグを必ず揃える） |
-| `requirements.txt`、`CUDA_WHEELS` | wheel を落とし直す（[2.7](#27-python-パッケージwheel)） |
-| `LLAMA_CPP_COMMIT` | その commit の zip を `llama.cpp-<先頭7文字>.zip` という名前で落とす |
-| `HF_REVISIONS` | 新しいリビジョンのモデルを使う場合だけ落とし直す |
+| 確かめるもの | 見る場所 | 変わっていたら |
+|---|---|---|
+| Terminal | release の `install-manifest.txt` の `windows-x86_64` の行 | 新しい zip を落とす |
+| Flash-Next 用エンジン | release の `strata-feed.json` の `engine.packages` | その `url` のファイルを落とす |
+| Qwen4 用エンジン | release の `strata-feed.json` の `shape_engines.packages` のうち `shape` が `q4_lite` のもの | その `url` のファイルを落とす |
+| Flash-Next のモデル | 新しい版の `setup.py` の `HF_REVISIONS` と `ISTA_FILES` | 落とし直す |
+| Flash-Next の MTP | 新しい版の `tools/mtp_fetch.py` の `PINNED_REVISION` | 3.6 の方法2で作り直す |
+| Qwen4 のモデル・MTP | 新しい版の `strata_control/qwen4_family.py` の `GGUF_REVISION`、`GGUF_QUANTS`、`GGUF_FILES`、`HF_REVISION` | 落とし直す・3.8 で作り直す |
+| ドライバ | 各エンジンの `min_driver` | 足りなければドライバも運ぶ |
 
-`UPDATE.bat` は `git pull` を使うので、オフラインPCでは使えません。新しいソースを別のフォルダ（例 `C:\Strata-0.1.41`）に
-展開し、5〜8 と同じ手順で入れてください。データフォルダ（`C:\Strata-data`）は `%APPDATA%\Strata\settings.json` に
-記録されているので、そのまま使われます。
+エンジンの項目は、PowerShell で次のように見られます。
+
+```powershell
+$f = Invoke-RestMethod https://github.com/Niko1221/Strata/releases/latest/download/strata-feed.json
+$f.engine.packages | Where-Object { $_.platform -eq 'windows-x86_64' -and $_.backend -eq 'cuda' -and $_.variant -eq 'cuda13' } |
+  Select-Object version, url, size, sha256, @{n='min_driver'; e={$_.min_driver.nvidia}}
+$f.shape_engines.packages | Where-Object { $_.shape -eq 'q4_lite' -and $_.platform -eq 'windows-x86_64' -and $_.variant -eq 'cuda13' } |
+  Select-Object version, url, size, sha256, @{n='min_driver'; e={$_.min_driver.nvidia}}
+```
+
+オフラインPCでの入れ替え:
+
+- **Terminal**: 新しい zip を別のフォルダ（例 `C:\Strata\terminal-0.1.75`）に展開し、そちらの `bin\strata.cmd` を使います。
+  保存した設定・チューニングの結果・データフォルダの場所はユーザーのフォルダに記録されているので、そのまま使われます。
+  古いフォルダは、新しい方で動くことを確かめてから消します。
+- **エンジン**: 新しいパッケージを `bin\strata.cmd components install-file <ファイル>` で入れます。前のエンジンは残るので、
+  問題があれば `bin\strata.cmd components rollback` で戻せます。Flash-Next はエンジンが変わるとチューニングの結果に
+  「確認が必要」の印が付くので、`--retune` で測り直してください。
 
 ---
 
@@ -664,12 +670,18 @@ START-HERE.bat
 
 | 表示 | 原因と対処 |
 |---|---|
-| `cannot reach github.com` / `huggingface.co` | そのファイルの置き場所・名前・`.done` が違う。[6](#6-オフラインpc-ファイルを所定の場所に置く) と [7](#7-done-ファイルの作り方) を見直す |
-| `could not find a version that satisfies the requirement …` | wheel が足りないか、Python のバージョンが違う（cp312 以外）。`.venv\Scripts\python.exe --version` を確認 |
-| `the NVIDIA driver is too old` | ドライバを 580 以上にする |
-| `not enough free disk space` | データフォルダのドライブの空きを増やす。別のドライブに置くなら `--data-dir D:\Strata-data` |
-| `… is longer than its tensor` / shard の長さのエラー | モデルのコピーが壊れている。SHA-256 を確かめ、コピーし直して `.done` を消す |
-| `some MTP tensors are not the checkpoint's` | MTP のコピーが壊れている（setup は取り直そうとして失敗する）。オンラインPCで `mtp_fetch.py verify` が通る `mtp\` を運び直す |
-| 起動時に `the draft head does not fit` | VRAM 不足。`START-HERE.bat --draft-vocab en` で起動する（日本語の下書きは弱くなる） |
-| `vision encoder` のところで `cannot reach huggingface.co` | mmproj が `C:\Strata-data\models\` に無いか、`.done` が無い（[6.3](#63-画像エンコーダmmproj)） |
-| 画像のリクエストが止まる（12 GB の GPU） | 8.1 のコマンドに `--vram-reserve-mib 1000` を足して setup をやり直す |
+| `install-file` で `needs NVIDIA driver 580.65 or newer` | ドライバを 580.65 以上にする |
+| `install-file` で `this file did not pass the security check` / `cannot be read as a package` | エンジンのファイルが壊れている。SHA-256 を確かめてコピーし直す |
+| `install-file` で `is not a Strata engine for this PC` | 別の GPU 用・別の OS 用のファイル。3.4 のファイルか確かめる |
+| `install-file` で `... is serving. Wait for it to stop ...?` | モデルが動いている。`launch --stop` してから実行する |
+| `--plan` で `The engine for your graphics card is downloaded first` / 起動時に `Strata couldn't find an engine for this computer` | エンジンが入っていない。5.4 をやり直す |
+| `--plan` で `About ... GB to download` | モデル・MTP の置き場所か名前が違う。6 章の形と見比べる |
+| 起動時に `cannot reach huggingface.co` / `did not answer` | モデルか画像エンコーダが無い、または SHA-256 が合わない（合わないファイルは `.bad` の名前で残ることがある）。SHA-256 を確かめてコピーし直す |
+| `some MTP tensors are not the checkpoint's` | Flash-Next の MTP のコピーが壊れている。`mtp_fetch.py verify` が通る `mtp\` を運び直す |
+| Flash-Next で `drafting` が `DFlash2` になる / DFlash2 のダウンロードを始める | `--drafting mtp` を付け忘れている |
+| Qwen4 で `fetching the draft layer's tensors` と出てから `MTP is off` になる | `mtp-rt\` が無い、または置き場所が違う（6.2） |
+| Qwen4 で `Compact` などの .strata 版を取りに行く | `--model ud-iq4_xs` / `ud-iq3_xxs` を付け忘れている |
+| 起動時に `the draft head does not fit` | VRAM 不足。Flash-Next は `--draft-vocab en` か `--mtp off`、Qwen4 は `--mtp off` を足す |
+| 画像のリクエストが遅い・止まる（Flash-Next、12 GB の GPU） | `--vision cpu` で起動し直す |
+| `not enough free disk space` | データフォルダのドライブの空きを増やすか、`--data-dir` を別の SSD にする |
+| ポートが使われている | 前の起動が残っている。`launch --stop` してから起動するか、`--restart` を足す |
